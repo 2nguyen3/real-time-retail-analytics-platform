@@ -34,23 +34,42 @@ def sql_quote(value: str) -> str:
     return value.replace("'", "''")
 
 
+LOCAL_JDBC_URL = "jdbc:postgresql://postgres:5432/retail_analytics"
+
+
+def jdbc_target() -> tuple[str, str, str]:
+    """Return (url, user, password). Set JDBC_URL/JDBC_USER/JDBC_PASSWORD to target another
+    PostgreSQL (for example a managed server); otherwise use the local container."""
+    url = os.environ.get("JDBC_URL")
+    if url:
+        user, password = os.environ.get("JDBC_USER"), os.environ.get("JDBC_PASSWORD")
+        if not user or not password:
+            raise ValueError("JDBC_USER and JDBC_PASSWORD are required when JDBC_URL is set")
+        return url, user, password
+    return LOCAL_JDBC_URL, container_env("POSTGRES_USER"), container_env("POSTGRES_PASSWORD")
+
+
 def submit(name: str, start: Path, end: Path | None, restore_path: str | None) -> dict:
-    username = container_env("POSTGRES_USER")
-    password = container_env("POSTGRES_PASSWORD")
+    url, username, password = jdbc_target()
     template = (HERE / "05_jdbc_sinks.sql").read_text(encoding="utf-8")
     sql = render_setup(name, start, end, restore_path, group_prefix="flink-stage06")
     if end is not None:
         sql += "SET 'table.dml-sync' = 'true';\n"
-    sql += template.replace("{{JDBC_USER}}", sql_quote(username)).replace(
-        "{{JDBC_PASSWORD}}", sql_quote(password))
+    template = template.replace("'sink.buffer-flush.max-rows' = '100'",
+                                f"'sink.buffer-flush.max-rows' = '{int(os.environ.get('JDBC_FLUSH_MAX_ROWS', '100'))}'")
+    sql += template.replace("{{JDBC_URL}}", sql_quote(url)).replace(
+        "{{JDBC_USER}}", sql_quote(username)).replace("{{JDBC_PASSWORD}}", sql_quote(password))
     remote = f"/tmp/stage06_{name}.sql"
     runtime = ROOT / "reports/runtime/flink"
     runtime.mkdir(parents=True, exist_ok=True)
+    local_path = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".sql", delete=True) as local:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".sql", delete=False) as local:
+            local_path = local.name
             os.chmod(local.name, 0o600)
             local.write(sql)
             local.flush()
+            local.close()
             subprocess.run(["docker", "cp", local.name, f"{CONTAINER}:{remote}"],
                            check=True, capture_output=True)
             subprocess.run(["docker", "exec", "-u", "0", CONTAINER, "chown", "9999:9999", remote],
@@ -60,7 +79,7 @@ def submit(name: str, start: Path, end: Path | None, restore_path: str | None) -
             submitted_at_ms = int(time.time() * 1000)
             result = subprocess.run(
                 ["docker", "exec", CONTAINER, "/opt/flink/bin/sql-client.sh", "-f", remote],
-                capture_output=True, timeout=180,
+                capture_output=True, timeout=int(os.environ.get("JDBC_SUBMIT_TIMEOUT", "180")),
             )
         output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
         sanitized = output.replace(password, "<redacted>").replace(sql_quote(password), "<redacted>")
@@ -83,6 +102,8 @@ def submit(name: str, start: Path, end: Path | None, restore_path: str | None) -
                 "job_state": job_state, "job_ids": job_ids,
                 "log": str(log), "exit_code": result.returncode}
     finally:
+        if local_path:
+            Path(local_path).unlink(missing_ok=True)
         subprocess.run(["docker", "exec", "-u", "0", CONTAINER, "rm", "-f", remote],
                        capture_output=True)
 
