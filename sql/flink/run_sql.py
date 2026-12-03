@@ -53,6 +53,10 @@ def render_setup(name: str, start: Path, end: Path | None, restore_path: str | N
             raise ValueError("end offsets precede start offsets")
         bound = ",\n  'scan.bounded.mode' = 'specific-offsets',\n  'scan.bounded.specific-offsets' = '" + end_offsets + "'"
     source = (HERE / "01_kafka_source.sql").read_text(encoding="utf-8")
+    bootstrap = os.environ.get("FLINK_KAFKA_BOOTSTRAP", "kafka:9092")
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]+(,[A-Za-z0-9_.:-]+)*", bootstrap):
+        raise ValueError("FLINK_KAFKA_BOOTSTRAP must be host:port[,host:port]")
+    source = source.replace("{{KAFKA_BOOTSTRAP}}", bootstrap)
     source = source.replace("{{GROUP_ID}}", f"{group_prefix}-{name}")
     source = source.replace("{{START_OFFSETS}}", start_offsets).replace("{{BOUND_OPTIONS}}", bound)
     common = "\n".join((HERE / file).read_text(encoding="utf-8") for file in

@@ -12,7 +12,7 @@ CREATE TEMPORARY TABLE kafka_lines (
 ) WITH (
   'connector' = 'kafka',
   'topic' = 'retail.sales.transactions',
-  'properties.bootstrap.servers' = 'kafka:9092',
+  'properties.bootstrap.servers' = '{{KAFKA_BOOTSTRAP}}',
   'properties.group.id' = '{{GROUP_ID}}',
   'format' = 'raw',
   'scan.startup.mode' = 'specific-offsets',
